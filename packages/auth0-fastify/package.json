@@ -41,14 +41,17 @@
     "fastify-plugin": "^5.0.1"
   },
   "files": [
-    "dist"
+    "dist",
+    "EXAMPLES.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public"
   },
   "repository": {
     "type": "git",
-    "url": "git://github.com/auth0/auth0-fastify.git"
+    "url": "git://github.com/auth0/auth0-fastify.git",
+    "directory": "packages/auth0-fastify"
   },
   "bugs": {
     "url": "https://github.com/auth0/auth0-fastify/issues"
