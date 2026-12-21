@@ -109,15 +109,18 @@ test('a cookie deleted and then set again in one request reads the new value', (
   expect(browserJar({ s: 'old' }, reply)).toEqual({ s: 'new' });
 });
 
-test('setCookie with maxAge 0 is a clear: a later read does not find the cookie, and the response still gets maxAge 0', () => {
-  const { store, reply } = fakeStore({ s: 'old', other: 'x' });
+test.each([0, -1])(
+  'setCookie with maxAge %i is a clear: a later read does not find the cookie, and the response still gets it',
+  (maxAge) => {
+    const { store, reply } = fakeStore({ s: 'old', other: 'x' });
 
-  handler.setCookie('s', '', { maxAge: 0 }, store);
+    handler.setCookie('s', '', { maxAge }, store);
 
-  expect(reply.setCookie).toHaveBeenCalledWith('s', '', { maxAge: 0 });
-  expect(handler.getCookie('s', store)).toBeUndefined();
-  expect(handler.getCookies(store)).toEqual({ other: 'x' });
-});
+    expect(reply.setCookie).toHaveBeenCalledWith('s', '', { maxAge });
+    expect(handler.getCookie('s', store)).toBeUndefined();
+    expect(handler.getCookies(store)).toEqual({ other: 'x' });
+  },
+);
 
 test('setCookie does not throw when request.cookies is undefined, and still writes the response', () => {
   const { store, reply } = fakeStore(undefined);
