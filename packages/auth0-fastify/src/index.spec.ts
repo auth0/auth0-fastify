@@ -2405,3 +2405,153 @@ test('auth/login forwards session_transfer_token on a custom login route', async
   expect(res.statusCode).toBe(302);
   expect(url.searchParams.get('session_transfer_token')).toBe('stt_opaque_abc');
 });
+
+// --- Read-after-write inside one request ------------------------------------------------------
+//
+// The session lives in a cookie. A save sets the cookie on the response, while a read looks at the cookie the browser
+// sent. Without a cookie handler that reads its own writes, a second token call in one request would send the refresh
+// token again that the first call just rotated away, and would overwrite the first call's save.
+
+/**
+ * A token endpoint that rotates refresh tokens the way Auth0 does with rotation on and no leeway: the refresh token
+ * from the last response is the only one it accepts, and presenting any other one is an error.
+ * Handles both the refresh grant (`refresh_token`) and the connection exchange (`subject_token`).
+ */
+function rotatingTokenEndpoint() {
+  const presented: string[] = [];
+  let current = 'RT0';
+
+  server.use(
+    http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+      const params = await request.formData();
+      const grantType = params.get('grant_type') as string;
+      const refreshToken = (params.get('refresh_token') ?? params.get('subject_token')) as string;
+      presented.push(refreshToken);
+
+      if (refreshToken !== current) {
+        return HttpResponse.json(
+          { error: 'invalid_grant', error_description: 'Unknown or invalid refresh token.' },
+          { status: 403 }
+        );
+      }
+
+      if (grantType === 'refresh_token') {
+        current = `RT${presented.length}`;
+        return HttpResponse.json({
+          access_token: await generateToken(domain, 'user_123', '<audience>', undefined, undefined, undefined, {
+            call: presented.length,
+          }),
+          id_token: await generateToken(domain, 'user_123', '<client_id>'),
+          refresh_token: current,
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      }
+
+      return HttpResponse.json({
+        access_token: `connection-token-${presented.length}`,
+        expires_in: 3600,
+        token_type: 'Bearer',
+      });
+    })
+  );
+
+  return { presented };
+}
+
+/** A session whose access token has expired, with a refresh token the token endpoint above still accepts. */
+async function expiredSessionCookie() {
+  const now = Math.floor(Date.now() / 1000);
+  const stateData: StateData = {
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: 'RT0',
+    tokenSets: [{ audience: 'default', accessToken: '<expired_access_token>', scope: undefined, expiresAt: now - 60 }],
+    internal: { sid: '<sid>', createdAt: now },
+  };
+
+  return `__a0_session.0=${await encrypt(stateData, '<secret>', '__a0_session', Date.now() + 1000)}`;
+}
+
+const savedSession = async (res: { cookies: Array<{ name: string; value: string }> }) => {
+  const chunks = res.cookies.filter((cookie) => cookie.name.startsWith('__a0_session.'));
+  expect(chunks).toHaveLength(1);
+
+  return (await decrypt(chunks[0]!.value, '<secret>', '__a0_session')) as unknown as StateData;
+};
+
+test('getAccessToken called twice in one request refreshes once and saves the rotated refresh token', async () => {
+  const { presented } = rotatingTokenEndpoint();
+
+  const fastify = Fastify();
+  fastify.register(plugin, {
+    domain: domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    appBaseUrl: 'http://localhost:3000',
+    sessionSecret: '<secret>',
+  });
+
+  fastify.get('/tokens', async (request, reply) => {
+    const first = await fastify.auth0Client!.getAccessToken({ request, reply });
+    const second = await fastify.auth0Client!.getAccessToken({ request, reply });
+
+    return reply.send({ first: first.accessToken, second: second.accessToken });
+  });
+
+  const res = await fastify.inject({
+    method: 'GET',
+    url: '/tokens',
+    headers: { cookie: await expiredSessionCookie() },
+  });
+
+  // The token endpoint is hit once, with the refresh token the browser sent. A second hit would send RT0 again.
+  expect(presented).toEqual(['RT0']);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().second).toBe(res.json().first);
+
+  // The response keeps what the first call saved: the rotated refresh token and the new access token.
+  const session = await savedSession(res);
+  expect(session.refreshToken).toBe('RT1');
+  expect(session.tokenSets).toHaveLength(1);
+  expect(session.tokenSets[0]!.accessToken).toBe(res.json().first);
+});
+
+test('getAccessTokenForConnection after getAccessToken in one request keeps the rotated refresh token and both token sets', async () => {
+  const { presented } = rotatingTokenEndpoint();
+
+  const fastify = Fastify();
+  fastify.register(plugin, {
+    domain: domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    appBaseUrl: 'http://localhost:3000',
+    sessionSecret: '<secret>',
+  });
+
+  fastify.get('/tokens', async (request, reply) => {
+    const access = await fastify.auth0Client!.getAccessToken({ request, reply });
+    const connection = await fastify.auth0Client!.getAccessTokenForConnection(
+      { connection: 'google-oauth2' },
+      { request, reply }
+    );
+
+    return reply.send({ access: access.accessToken, connection: connection.accessToken });
+  });
+
+  const res = await fastify.inject({
+    method: 'GET',
+    url: '/tokens',
+    headers: { cookie: await expiredSessionCookie() },
+  });
+
+  // The connection exchange must present the refresh token the first call rotated to, not the one the browser sent.
+  expect(presented).toEqual(['RT0', 'RT1']);
+  expect(res.statusCode).toBe(200);
+
+  // The cookie must not go back to the first call's input: the new token set and refresh token survive the second save.
+  const session = await savedSession(res);
+  expect(session.refreshToken).toBe('RT1');
+  expect(session.tokenSets.map((tokenSet) => tokenSet.accessToken)).toEqual([res.json().access]);
+  expect(session.connectionTokenSets?.map((tokenSet) => tokenSet.accessToken)).toEqual([res.json().connection]);
+});
