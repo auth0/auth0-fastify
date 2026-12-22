@@ -68,7 +68,7 @@ declare module 'fastify' {
    * By extending the interface with the same generics, we ensure that the `auth0Client` property is aware
    * of the underlying server type (e.g., HTTP/1.1, HTTP/2, etc.).
    *
-   * @remark The generics default to the values used by a standard Fastify instance.
+   * @remarks The generics default to the values used by a standard Fastify instance.
    */
   interface FastifyInstance<
     RawServer extends RawServerBase = RawServerDefault,
@@ -132,24 +132,60 @@ const inferAppBaseUrlFromRequest = <
   return assertAppBaseUrl(`${protocol}://${hostHeader}`);
 };
 
-type Auth0FastifyCommonOptions<
+/**
+ * The options that every configuration of the plugin accepts, whether the Auth0 domain is fixed or resolved per
+ * request. {@link Auth0FastifyOptions} adds the `domain` and `appBaseUrl` rules on top.
+ *
+ * @category Configuration
+ */
+export type Auth0FastifyCommonOptions<
   RawServer extends RawServerBase = RawServerDefault,
   RawRequest extends RawRequestDefaultExpression<RawServer> = RawRequestDefaultExpression<RawServer>,
   RawReply extends RawReplyDefaultExpression<RawServer> = RawReplyDefaultExpression<RawServer>
 > = {
+  /**
+   * The client ID of the Auth0 application.
+   */
   clientId: string;
+  /**
+   * The client secret of the Auth0 application.
+   * Provide either `clientSecret` or `clientAssertionSigningKey` to authenticate the application.
+   */
   clientSecret?: string;
+  /**
+   * The private key used to sign the client assertion, as an alternative to `clientSecret`.
+   */
   clientAssertionSigningKey?: string | CryptoKey;
+  /**
+   * The algorithm used with `clientAssertionSigningKey`.
+   * Defaults to `RS256`.
+   */
   clientAssertionSigningAlg?: string;
+  /**
+   * The identifier of the API the access token is requested for.
+   * Set it to get an access token for that API.
+   */
   audience?: string;
 
+  /**
+   * Whether to send the authorization request as a Pushed Authorization Request (PAR).
+   */
   pushedAuthorizationRequests?: boolean;
 
+  /**
+   * A long, random secret used to encrypt the session and transaction cookies.
+   */
   sessionSecret: string;
+  /**
+   * A server-side session store. When omitted, the session is kept in an encrypted cookie.
+   */
   sessionStore?: SessionStore<RawServer, RawRequest, RawReply>;
+  /**
+   * How long sessions last and how the session cookie is set.
+   */
   sessionConfiguration?: SessionConfiguration;
   /**
-   * Whether to mount the default routes for login, logout, callback and profile.
+   * Whether to mount the default routes for login, callback, logout and back-channel logout.
    * Defaults to true.
    */
   mountRoutes?: boolean;
@@ -168,24 +204,48 @@ type Auth0FastifyCommonOptions<
    */
   discoveryCache?: DiscoveryCacheOptions;
 
+  /**
+   * Overrides for the paths of the routes the plugin mounts.
+   */
   routes?: {
+    /** The login route. Defaults to `/auth/login`. */
     login?: string;
+    /** The route Auth0 redirects back to after login. Defaults to `/auth/callback`. */
     callback?: string;
+    /** The logout route. Defaults to `/auth/logout`. */
     logout?: string;
+    /** The route that receives back-channel logout tokens from Auth0. Defaults to `/auth/backchannel-logout`. */
     backchannelLogout?: string;
+    /** The route that starts account linking. Defaults to `/auth/connect`. */
     connect?: string;
+    /** The route Auth0 redirects back to after account linking. Defaults to `/auth/connect/callback`. */
     connectCallback?: string;
+    /** The route that starts account unlinking. Defaults to `/auth/unconnect`. */
     unconnect?: string;
+    /** The route Auth0 redirects back to after account unlinking. Defaults to `/auth/unconnect/callback`. */
     unconnectCallback?: string;
   };
 };
 
+/**
+ * The options for the Auth0 Fastify plugin.
+ *
+ * Pass the Auth0 `domain` as a string together with `appBaseUrl`, or pass a resolver function as `domain` to pick
+ * the Auth0 domain per request (multiple custom domains). With a resolver, `appBaseUrl` is optional.
+ *
+ * @see {@link Auth0FastifyCommonOptions} for the options shared by both forms.
+ *
+ * @category Configuration
+ */
 export type Auth0FastifyOptions<
   RawServer extends RawServerBase = RawServerDefault,
   RawRequest extends RawRequestDefaultExpression<RawServer> = RawRequestDefaultExpression<RawServer>,
   RawReply extends RawReplyDefaultExpression<RawServer> = RawReplyDefaultExpression<RawServer>
 > =
   | (Auth0FastifyCommonOptions<RawServer, RawRequest, RawReply> & {
+      /**
+       * The Auth0 domain, for example `example.us.auth0.com`.
+       */
       domain: string;
       /**
        * The base URL of the application used for redirects and callbacks.
@@ -194,6 +254,9 @@ export type Auth0FastifyOptions<
       appBaseUrl: string;
     })
   | (Auth0FastifyCommonOptions<RawServer, RawRequest, RawReply> & {
+      /**
+       * A function that returns the Auth0 domain to use for each request.
+       */
       domain: DomainResolver<StoreOptions<RawServer, RawRequest, RawReply>>;
       /**
        * Optional base URL used for redirects and callbacks.
@@ -202,6 +265,41 @@ export type Auth0FastifyOptions<
       appBaseUrl?: string;
     });
 
+/**
+ * The Auth0 plugin for Fastify. Register it to add Auth0 login, logout and session handling to your app.
+ *
+ * Registering the plugin mounts the `/auth/login`, `/auth/callback`, `/auth/logout` and `/auth/backchannel-logout`
+ * routes (set `mountRoutes: false` to skip them, or `mountConnectRoutes: true` to also mount the account linking
+ * routes) and decorates the Fastify instance with `auth0Client`, the underlying `ServerClient`. Use it to read the
+ * user and access tokens in your own routes.
+ *
+ * @param fastify - The Fastify instance the plugin is registered on. Fastify passes it in.
+ * @param options - The plugin options. See {@link Auth0FastifyOptions}.
+ * @returns The Fastify plugin to pass to `fastify.register`.
+ *
+ * @example
+ * ```ts
+ * import Fastify from 'fastify';
+ * import fastifyAuth0 from '@auth0/auth0-fastify';
+ *
+ * const fastify = Fastify();
+ *
+ * await fastify.register(fastifyAuth0, {
+ *   domain: '<AUTH0_DOMAIN>',
+ *   clientId: '<AUTH0_CLIENT_ID>',
+ *   clientSecret: '<AUTH0_CLIENT_SECRET>',
+ *   appBaseUrl: 'http://localhost:3000',
+ *   sessionSecret: '<SESSION_SECRET>',
+ * });
+ *
+ * fastify.get('/profile', async (request, reply) => {
+ *   const user = await fastify.auth0Client!.getUser({ request, reply });
+ *   return user;
+ * });
+ * ```
+ *
+ * @category Getting Started
+ */
 export default fp(async function auth0Fastify<
   RawServer extends RawServerBase = RawServerDefault,
   RawRequest extends RawRequestDefaultExpression<RawServer> = RawRequestDefaultExpression<RawServer>,

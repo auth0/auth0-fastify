@@ -1,0 +1,8 @@
+{
+  "conventionalCommits": true,
+  "packageLabel": "auth0-fastify-api",
+  "files": {
+    ".version": []
+  },
+  "postbump": "npm run docs"
+}
