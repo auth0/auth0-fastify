@@ -11,7 +11,16 @@ import {
   AuthError,
 } from '@auth0/auth0-api-js';
 
+/**
+ * The options for `fastify.requireAuth()`.
+ *
+ * @category Token Verification
+ */
 export type AuthRouteOptions = {
+  /**
+   * The scope or scopes the access token must contain. The request is rejected with a 403 response if any of them
+   * is missing.
+   */
   scopes?: string | string[];
 };
 
@@ -28,7 +37,13 @@ declare module 'fastify' {
   }
 }
 
-type Auth0FastifyApiCommonOptions = {
+/**
+ * The options that every configuration of the plugin accepts. {@link Auth0FastifyApiOptions} adds the `domain` and
+ * `domains` rules on top.
+ *
+ * @category Configuration
+ */
+export type Auth0FastifyApiCommonOptions = {
   /**
    * The audience for the API
    */
@@ -80,6 +95,17 @@ type Auth0FastifyApiCommonOptions = {
   dpop?: DPoPOptions;
 };
 
+/**
+ * The options for the Auth0 Fastify API plugin.
+ *
+ * Provide the Auth0 `domain`, or provide `domains` as an allowlist or resolver to accept tokens from more than one
+ * domain. The client credentials (`clientId` with `clientSecret` or `clientAssertionSigningKey`) are only needed
+ * for the token exchange methods on `fastify.auth0Client`, and only together with `domain`.
+ *
+ * @see {@link Auth0FastifyApiCommonOptions} for the options shared by both forms.
+ *
+ * @category Configuration
+ */
 export type Auth0FastifyApiOptions =
   | (Auth0FastifyApiCommonOptions & {
       /**
@@ -108,10 +134,30 @@ export type Auth0FastifyApiOptions =
       clientAssertionSigningAlg?: never;
     });
 
+/**
+ * The verified claims of the access token on the request, available as `request.user` in routes protected with
+ * `fastify.requireAuth()`.
+ *
+ * It also carries any other claim in the token.
+ *
+ * @category Token Verification
+ */
 export interface Token {
+  /**
+   * The subject of the token, which is the ID of the user or application it was issued to.
+   */
   sub: string;
+  /**
+   * The audience of the token, which is the API identifier or a list of them.
+   */
   aud: string | string[];
+  /**
+   * The issuer of the token, which is the Auth0 domain URL.
+   */
   iss: string;
+  /**
+   * The space-separated scopes granted to the token.
+   */
   scope?: string;
 }
 
@@ -276,6 +322,39 @@ async function auth0FastifyApi(fastify: FastifyInstance, options: Auth0FastifyAp
   fastify.decorate('auth0Client', apiClient);
 }
 
+/**
+ * The Auth0 plugin for Fastify APIs. Register it to verify the Auth0 access token on incoming requests.
+ *
+ * Registering the plugin decorates the Fastify instance with `requireAuth()`, a preHandler factory that rejects
+ * requests without a valid access token, and with `auth0Client`, the underlying `ApiClient`. Inside a protected
+ * route, `request.user` holds the verified token claims (see {@link Token}) and `request.getToken()` returns the raw
+ * access token.
+ *
+ * @param fastify - The Fastify instance the plugin is registered on. Fastify passes it in.
+ * @param options - The plugin options. See {@link Auth0FastifyApiOptions}.
+ * @returns The Fastify plugin to pass to `fastify.register`.
+ *
+ * @example
+ * ```ts
+ * import Fastify from 'fastify';
+ * import fastifyAuth0Api from '@auth0/auth0-fastify-api';
+ *
+ * const fastify = Fastify();
+ *
+ * await fastify.register(fastifyAuth0Api, {
+ *   domain: '<AUTH0_DOMAIN>',
+ *   audience: '<AUTH0_AUDIENCE>',
+ * });
+ *
+ * fastify.get(
+ *   '/api/private',
+ *   { preHandler: fastify.requireAuth({ scopes: 'read:messages' }) },
+ *   async (request) => `Hello, ${request.user.sub}`
+ * );
+ * ```
+ *
+ * @category Getting Started
+ */
 export default fp(auth0FastifyApi);
 
 function extractToken(request: FastifyRequest): { accessToken: string | undefined; scheme: string } {
